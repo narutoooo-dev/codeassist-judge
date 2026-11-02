@@ -6,13 +6,21 @@ import { randomBytes } from 'node:crypto';
 // snapshot (scripts/setup-snapshot.mjs) and, when there is no snapshot, on the fly (lib/runner-vercel.js).
 const KOTLIN_VERSION = '2.1.0';
 
-const INSTALL_JAVA = 'dnf install -y java-21-amazon-corretto-devel';
+// Everything goes under /tmp/ca-tools and needs neither root nor a package manager (the sandbox image has no dnf).
+const TOOLS = '/tmp/ca-tools';
+const JAVA_ENV = `export JAVA_HOME=${TOOLS}/jdk PATH=${TOOLS}/jdk/bin:$PATH; `;
 
+const INSTALL_JAVA =
+  `set -e; mkdir -p ${TOOLS}/jdk; A=$(uname -m); case "$A" in aarch64|arm64) A=aarch64;; *) A=x64;; esac; ` +
+  'curl -fsSL "https://corretto.aws/downloads/latest/amazon-corretto-21-$A-linux-jdk.tar.gz" -o /tmp/jdk.tgz ' +
+  `&& tar xzf /tmp/jdk.tgz -C ${TOOLS}/jdk --strip-components=1 && rm -f /tmp/jdk.tgz && ${TOOLS}/jdk/bin/javac -version`;
+
+// `jar xf` unpacks the zip with the JDK we just installed (unzip may be missing); it drops the exec bit, so kotlinc runs via bash.
 const INSTALL_KOTLIN =
-  `dnf install -y unzip && curl -fsSL -o /tmp/kc.zip https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip` +
-  ' && rm -rf /opt/kotlinc && unzip -q -o /tmp/kc.zip -d /opt && rm /tmp/kc.zip';
+  `set -e; curl -fsSL -o /tmp/kc.zip https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip ` +
+  `&& rm -rf ${TOOLS}/kotlinc && cd ${TOOLS} && ${TOOLS}/jdk/bin/jar xf /tmp/kc.zip && rm -f /tmp/kc.zip && test -f ${TOOLS}/kotlinc/bin/kotlinc`;
 
-const KOTLINC = '/opt/kotlinc/bin/kotlinc';
+const KOTLINC = `bash ${TOOLS}/kotlinc/bin/kotlinc`;
 
 // ===== lib/compare.js =====
 // Comparing a program's answer with the expected one. Both are plain JSON values.
@@ -336,8 +344,8 @@ function vercelRunner({ snapshotId = process.env.JUDGE_SNAPSHOT_ID, vcpus = 2, l
         await sandbox.runCommand({ cmd: 'mkdir', args: ['-p', DIR] });
         if (!snapshotId) {
           const need = language === 'java' ? INSTALL_JAVA : `${INSTALL_JAVA} && ${INSTALL_KOTLIN}`;
-          const i = await sh(need, 5 * 60 * 1000, { sudo: true, inDir: false });
-          if (i.exitCode !== 0) throw new Error('toolchain install failed: ' + (await i.stderr()).slice(-500));
+          const i = await sh(need, 5 * 60 * 1000, { inDir: false });
+          if (i.exitCode !== 0) throw new Error('toolchain install failed: ' + ((await i.stderr()) + (await i.stdout())).slice(-500));
           // The network is cut BEFORE any player code touches the machine.
           await sandbox.updateNetworkPolicy('deny-all');
         }
@@ -351,7 +359,7 @@ function vercelRunner({ snapshotId = process.env.JUDGE_SNAPSHOT_ID, vcpus = 2, l
         const compile = language === 'java'
           ? 'javac -d out -nowarn Main.java'
           : `${KOTLINC} Main.kt -nowarn -include-runtime -d main.jar`;
-        const c = await sh(compile, compileTimeoutMs);
+        const c = await sh(JAVA_ENV + compile, compileTimeoutMs);
         if (c.exitCode !== 0) {
           const out = (await c.stderr()) + (await c.stdout());
           return { compiled: false, compileOutput: out.replaceAll(DIR + '/', '') };
@@ -360,7 +368,7 @@ function vercelRunner({ snapshotId = process.env.JUDGE_SNAPSHOT_ID, vcpus = 2, l
         const jvm = '-Xmx256m -Xss16m -XX:+UseSerialGC';
         const run = language === 'java' ? `java ${jvm} -cp out Main < in.json` : `java ${jvm} -jar main.jar < in.json`;
         const t0 = process.hrtime.bigint();
-        const r = await sh(run, runTimeoutMs);
+        const r = await sh(JAVA_ENV + run, runTimeoutMs);
         const wallNs = Number(process.hrtime.bigint() - t0);
         const timedOut = wallNs / 1e6 >= runTimeoutMs - 50;
         return {
