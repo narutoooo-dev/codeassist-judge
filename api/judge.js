@@ -302,7 +302,8 @@ async function serviceRpc(name, body) {
 //     THEN the player's code is written and run. Slower (about a minute extra) and uses more of the free
 //     quota, but needs no setup step at all.
 
-const DIR = '/vercel/sandbox';
+// A folder we create ourselves: the default image does not necessarily have /vercel/sandbox.
+const DIR = '/tmp/judge-work';
 
 /**
  * Credentials. On Vercel they come from the project automatically (OIDC), so nothing is needed. Elsewhere
@@ -328,12 +329,14 @@ function vercelRunner({ snapshotId = process.env.JUDGE_SNAPSHOT_ID, vcpus = 2, l
           })
         : await Sandbox.create({ ...base, timeout: 8 * 60 * 1000 });
 
-      const sh = (script, timeoutMs, sudo = false) =>
-        sandbox.runCommand({ cmd: 'bash', args: ['-c', script], cwd: DIR, sudo, timeoutMs });
+      // `inDir` commands run in DIR (which exists only after the mkdir below); the install does not need it.
+      const sh = (script, timeoutMs, { sudo = false, inDir = true } = {}) =>
+        sandbox.runCommand({ cmd: 'bash', args: ['-c', script], ...(inDir ? { cwd: DIR } : {}), sudo, timeoutMs });
       try {
+        await sandbox.runCommand({ cmd: 'mkdir', args: ['-p', DIR] });
         if (!snapshotId) {
           const need = language === 'java' ? INSTALL_JAVA : `${INSTALL_JAVA} && ${INSTALL_KOTLIN}`;
-          const i = await sh(need, 5 * 60 * 1000, true);
+          const i = await sh(need, 5 * 60 * 1000, { sudo: true, inDir: false });
           if (i.exitCode !== 0) throw new Error('toolchain install failed: ' + (await i.stderr()).slice(-500));
           // The network is cut BEFORE any player code touches the machine.
           await sandbox.updateNetworkPolicy('deny-all');
