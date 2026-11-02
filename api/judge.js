@@ -344,8 +344,8 @@ function vercelRunner({ snapshotId = process.env.JUDGE_SNAPSHOT_ID, vcpus = 2, l
 
         const file = language === 'java' ? 'Main.java' : 'Main.kt';
         await sandbox.writeFiles([
-          { path: `${DIR}/${file}`, content: program },
-          { path: `${DIR}/in.json`, content: payload },
+          { path: `${DIR}/${file}`, content: Buffer.from(program) },
+          { path: `${DIR}/in.json`, content: Buffer.from(payload) },
         ]);
 
         const compile = language === 'java'
