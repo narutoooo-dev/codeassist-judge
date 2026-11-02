@@ -218,7 +218,8 @@ function makeHandler({ runner, userIdFor, rpc }) {
     const token = /^Bearer (.+)$/i.exec(authorization || '')?.[1];
     if (!token) return reply(401, { message: 'Sign in to submit' });
 
-    const { date, language, source } = body || {};
+    const { language, source } = body || {};
+    const date = typeof body?.date === 'string' && body.date.trim() === '' ? null : body?.date;  // "" means today
     if (!LANGS.has(language)) return reply(400, { message: 'Language must be java or kotlin' });
     if (typeof source !== 'string') return reply(400, { message: 'Missing source' });
     if (date != null && !DATE.test(date)) return reply(400, { message: 'Bad date' });
